@@ -1,0 +1,122 @@
+name: Backend Build & Deploy
+ 
+on:
+  push:
+    branches: [ "main" ]
+    tags: [ 'v*' ]
+    paths:
+      - 'Dockerfile'
+      - 'requirements.txt'
+      - '**.py'
+      - '.github/workflows/deploy-backend.yml'
+  workflow_dispatch:
+
+env:
+  PROJECT_BASE_NAME: "vbt"
+  SERVICE_NAME: "backend"
+  REGION: europe-west1
+  GCR: "czt-vendor-booking-npr"
+  APP_NAME: "vbt-api"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    environment: "czt-npr"
+    outputs:
+      image_sha: ${{ steps.generate-tag.outputs.image_sha }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SA }}
+          token_format: access_token
+          # see: https://developers.google.com/identity/protocols/oauth2/scopes
+          access_token_scopes: "https://www.googleapis.com/auth/cloud-platform"
+
+      - name: Login to Artifact Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGION }}-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Docker Metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGION }}-docker.pkg.dev/${{ env.GCR }}/${{ env.PROJECT_BASE_NAME }}-${{ env.SERVICE_NAME }}/${{ env.APP_NAME }}
+          tags: |
+            type=sha,format=long
+            type=ref,event=branch
+            type=ref,event=tag
+
+      - name: Build and Push
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Generate Image Tag Output
+        id: generate-tag
+        run: |
+          echo "image_sha=${{ env.REGION }}-docker.pkg.dev/${{ env.GCR }}/${{ env.PROJECT_BASE_NAME }}-${{ env.SERVICE_NAME }}/${{ env.APP_NAME }}:sha-${{ github.sha }}" >> $GITHUB_OUTPUT
+          
+
+  deploy-dev:
+    if: github.ref == 'refs/heads/main'
+    needs: build-push
+    runs-on: ubuntu-latest
+    environment: "czt-npr"
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SA }}
+
+      - name: Deploy to Cloud Run (Dev)
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          project_id: "czt-vendor-booking-npr"
+          service: ${{ env.PROJECT_BASE_NAME }}-${{ env.SERVICE_NAME }}-dev
+          image: ${{ needs.build-push.outputs.image_sha }}
+          region: ${{ env.REGION }}
+          flags: '--ingress=internal-and-cloud-load-balancing'
+
+
+  deploy-test:
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref, '-rc')
+    needs: build-push
+    runs-on: ubuntu-latest
+    environment: "czt-npr" # Need use actual test environment here
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SA }}
+
+      - name: Deploy to Cloud Run (Test)
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          project_id: "czt-vendor-booking-tst"
+          service: ${{ env.PROJECT_BASE_NAME }}-${{ env.SERVICE_NAME }}-tst
+
+          # Pulls the EXACT image built above from the Dev Registry
+          image: ${{ needs.build-push.outputs.image_sha }}
+
+          region: ${{ env.REGION }}
+          flags: '--ingress=internal-and-cloud-load-balancing'
