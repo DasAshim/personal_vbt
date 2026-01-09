@@ -1,0 +1,21 @@
+# ======================================
+# Django + PyCharm .gitignore Template
+# ======================================
+
+# --- Python cache and compiled files ---
+__pycache__/
+*.py[cod]
+*$py.class
+
+# --- Virtual environments ---
+.venv/
+.env
+.local
+
+# --- PyCharm / JetBrains project settings ---
+.idea/
+*.iml
+
+# --- Log files ---
+logs/*
+!logs/.gitkeep
